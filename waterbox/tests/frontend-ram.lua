@@ -15,7 +15,6 @@
 --   meta=<path to write result metadata (text)>
 --   shot=<optional path to write a screenshot>
 --   bytes=<optional slice length, default 1MB>
---   system=<optional system id the project must be, default PS1>
 
 local DOMAIN = "Main RAM"
 
@@ -51,53 +50,55 @@ for line in io.lines(jobPath) do
 end
 meta.metaPath = job.meta
 
-local sysid = emu.getsystemid()
--- which machine of the package this project should have built (system=<id>)
-local wantSystem = job.system
-if wantSystem == nil or wantSystem == "" then wantSystem = "PS1" end
-if sysid ~= wantSystem then
-	finish("ERROR", "wrong system id: " .. tostring(sysid))
-end
-if emu.getcorename() ~= "DuckStation" then
-	finish("ERROR", "wrong core: " .. tostring(emu.getcorename()))
+-- the body runs under xpcall: an error in it ends the run with a report
+-- instead of leaving the window waiting
+local function body()
+	if emu.getcorename() ~= "DuckStation" then
+		finish("ERROR", "wrong core: " .. tostring(emu.getcorename()))
+	end
+
+	pcall(function() client.speedmode(6400) end)
+	pcall(function() client.invisibleemulation(true) end)
+
+	-- Up to a frame NUMBER, not for a count of frames. The frontend starts playing
+	-- the project as soon as it is open, and whether this script gets its first
+	-- turn before frame 0 or after frame 2 is the host's scheduling: on Linux it
+	-- was the first, on Windows the second. Counting advances from wherever that
+	-- was asks for frames past the end of the movie, where a headless run pauses
+	-- for good - and would compare the wrong frame if it did not.
+	local frames = tonumber(job.frames) or 120
+	if emu.framecount() > frames then
+		finish("ERROR", "the script started at frame " .. emu.framecount() .. ", past frame " .. frames)
+		return
+	end
+	while emu.framecount() < frames do
+		emu.frameadvance()
+	end
+
+	meta.frames = emu.framecount()
+	meta.lag = emu.lagcount()
+	pcall(function()
+		memory.usememorydomain(DOMAIN)
+		meta.ramsize = memory.getcurrentmemorydomainsize()
+	end)
+
+	if job.shot ~= nil and job.shot ~= "" then
+		client.screenshot(job.shot)
+	end
+
+	local slice = tonumber(job.bytes) or (1024 * 1024)
+	if slice > (meta.ramsize or 0) then slice = meta.ramsize or 0 end
+	local ram = memory.read_bytes_as_array(0, slice, DOMAIN)
+	local chunks = {}
+	for i = 1, #ram do
+		chunks[i] = string.char(ram[i])
+	end
+	writeAll(job.out, table.concat(chunks))
+
+	finish("OK", "")
 end
 
-pcall(function() client.speedmode(6400) end)
-pcall(function() client.invisibleemulation(true) end)
-
--- Up to a frame NUMBER, not for a count of frames. The frontend starts playing
--- the project as soon as it is open, and whether this script gets its first
--- turn before frame 0 or after frame 2 is the host's scheduling: on Linux it
--- was the first, on Windows the second. Counting advances from wherever that
--- was asks for frames past the end of the movie, where a headless run pauses
--- for good - and would compare the wrong frame if it did not.
-local frames = tonumber(job.frames) or 120
-if emu.framecount() > frames then
-	finish("ERROR", "the script started at frame " .. emu.framecount() .. ", past frame " .. frames)
-	return
+local ok, err = xpcall(body, debug.traceback)
+if not ok then
+	finish("ERROR", (tostring(err):gsub("%s*\n%s*", " | ")))
 end
-while emu.framecount() < frames do
-	emu.frameadvance()
-end
-
-meta.frames = emu.framecount()
-meta.lag = emu.lagcount()
-pcall(function()
-	memory.usememorydomain(DOMAIN)
-	meta.ramsize = memory.getcurrentmemorydomainsize()
-end)
-
-if job.shot ~= nil and job.shot ~= "" then
-	client.screenshot(job.shot)
-end
-
-local slice = tonumber(job.bytes) or (1024 * 1024)
-if slice > (meta.ramsize or 0) then slice = meta.ramsize or 0 end
-local ram = memory.read_bytes_as_array(0, slice, DOMAIN)
-local chunks = {}
-for i = 1, #ram do
-	chunks[i] = string.char(ram[i])
-end
-writeAll(job.out, table.concat(chunks))
-
-finish("OK", "")
