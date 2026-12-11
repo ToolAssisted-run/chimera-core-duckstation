@@ -144,7 +144,7 @@ jobs:
           git -C nugget checkout -q FETCH_HEAD
 
       - name: Core gate
-        # Nine checks run here (three of them boot OpenBIOS); the rest say SKIP
+        # Ten checks run here (four of them boot OpenBIOS); the rest say SKIP
         # and why (the header of this file). The gate tests the core.wbx the
         # package step just built.
         env:

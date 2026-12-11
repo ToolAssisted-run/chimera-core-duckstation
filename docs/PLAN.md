@@ -1379,3 +1379,27 @@ delete one it had just made (Dolphin's vertex arrays drew a grey screen
 black). Nothing in this core's own code changed: its build generates the
 wrappers from miniBox, so this note is the commit that rebuilds it. A test
 runner's host half answers the new opcode with nothing (miniBox b7bc1a2).
+
+## 2026-12-11: Chimera's turbo states check, in the test script
+
+Chimera's Turbo seek runs frames without drawing them and stores states on
+the way, and TAStudio's state history check compares those states, byte for
+byte, with states stored on the same frames played normally. A core that
+keeps its picture or its drawing switch in a state fails it. This core
+does not: its package says `drawEveryFrame`, so Chimera never tells it to
+stop drawing, and its woven picture, which is kept from one frame to the
+next and is in the state, is written on every frame. Chimera's check for
+this (`chimera-run --check-turbo-states`) said "the same" on the published
+package (nightly 2026-11-28) at frames 200, 400 and 600 of OpenBIOS's shell
+and at 300, 600 and 900 of NHL Blades of Steel 2000 (USA) with the
+PSX_4.1(A) BIOS, which is not in this repository.
+
+The owner decided that every core's test script runs Chimera's check
+(user-decided, 2026-12-10). `openbios:turbo-states` runs it on an idle
+project of OpenBIOS's shell, whose cube turns every frame, at frames 200,
+400 and 600, where CI runs it (it needs `CHIMERA_ROOT`). Seen to fail once
+on purpose: the published package with `drawEveryFrame` set to false
+(`video.drawEveryFrame`) failed at all three frames and named the switch
+(`g_renderEnabled`) and the 1,150,976 bytes of the woven picture. A state
+at frame 599 with every frame drawn is 6,667,514 bytes; nothing in the core
+changed, so it is the same size as before.

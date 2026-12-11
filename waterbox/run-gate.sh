@@ -11,7 +11,8 @@
 #                   refusing a machine with no BIOS and saying why
 #   with OpenBIOS   $CHIMERA_NUGGET_SRC and a MIPS compiler: the free BIOS,
 #                   built from source, boots its shell - equivalence, the
-#                   savestate round-trip, a picture (this is what CI runs)
+#                   savestate round-trip, a picture, and with $CHIMERA_ROOT
+#                   Chimera's turbo states check (this is what CI runs)
 #   with a BIOS     tests/roms/bios/, or $CHIMERA_PS1_BIOS: equivalence, the
 #                   savestate round-trip, determinism, the clock, input, lag
 #   with a disc     tests/roms/, or $CHIMERA_PS1_DISC (a .cue): a game's own
@@ -553,7 +554,7 @@ fi
 #   CHIMERA_NUGGET_SRC     a checkout of the source at tests/openbios/nugget.ref
 #   CHIMERA_PS1_OPENBIOS   or an openbios.bin already built from it
 openbios_tier() {
-	local ob="${CHIMERA_PS1_OPENBIOS:-}" legs="openbios:compare openbios:rerecord openbios:drew" leg
+	local ob="${CHIMERA_PS1_OPENBIOS:-}" legs="openbios:compare openbios:rerecord openbios:drew openbios:turbo-states" leg
 	if [ -z "$ob" ] && [ -n "${CHIMERA_NUGGET_SRC:-}" ]; then
 		if sh "$root/tests/openbios/build.sh" "$CHIMERA_NUGGET_SRC" "$work/openbios-build" > "$work/openbios-build.log" 2>&1; then
 			ob="$work/openbios-build/openbios.bin"
@@ -615,6 +616,27 @@ PY
 		report "openbios:drew" PASS "the shell draws its cube and turns it: frames 300 and 600 have $drew"
 	else
 		report "openbios:drew" FAIL "frames 300 and 600: $drew"
+	fi
+	# Chimera's Turbo seek runs frames without drawing them and stores states on
+	# the way: each must be the same bytes as a state stored after the same
+	# frames drawn. This core is never told to stop drawing (drawEveryFrame in
+	# waterbox.config): its woven picture is kept from frame to frame, in the state
+	local crun="${CHIMERA_ROOT:-}/build/meson-linux/chimera-run" cpkg="${CHIMERA_ROOT:-}/build/Cores/duckstation.chimeraCore" tp="$work/openbios-turbo"
+	if [ -z "${CHIMERA_ROOT:-}" ] || [ ! -x "$crun" ] || [ ! -f "$cpkg" ]; then
+		report "openbios:turbo-states" SKIP "needs chimera-run and an installed duckstation.chimeraCore (set CHIMERA_ROOT; run waterbox/build-package.sh -r <chimera>)"
+		return
+	fi
+	mkdir -p "$tp"
+	"$crun" --new-project "$tp/idle.chimeraProject" "$cpkg" --firmware "bios=$ob" > "$tp/log" 2>&1
+	"$crun" --project "$tp/idle.chimeraProject" "$cpkg" --firmware "bios=$ob" --frames 600 --record "$tp/movie.txt" >> "$tp/log" 2>&1
+	"$crun" --new-project "$tp/shell.chimeraProject" "$cpkg" --firmware "bios=$ob" --movie "$tp/movie.txt" >> "$tp/log" 2>&1
+	"$crun" --project "$tp/shell.chimeraProject" "$cpkg" --firmware "bios=$ob" --check-turbo-states 200,400,600 > "$tp/turbo" 2>&1
+	local turbo_rc=$? turbo_same
+	turbo_same="$(grep -c ': the same' "$tp/turbo")"
+	if [ "$turbo_rc" = 0 ] && [ "$turbo_same" = 3 ]; then
+		report "openbios:turbo-states" PASS "states stored at frames 200, 400 and 600 of the shell's spinning cube are the same bytes drawn or not, as a Turbo seek runs them"
+	else
+		report "openbios:turbo-states" FAIL "$turbo_same of 3 the same$(sed -n 's/^turbo-states   [^:]*: /; differs: /p' "$tp/turbo" | sort -u | head -3 | tr -d '\n') $(tail -1 "$tp/log" | plain | cut -c1-120)"
 	fi
 }
 openbios_tier
