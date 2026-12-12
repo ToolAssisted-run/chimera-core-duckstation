@@ -1,0 +1,16 @@
+diff --git a/src/util/vulkan_device.cpp b/src/util/vulkan_device.cpp
+--- a/src/util/vulkan_device.cpp
++++ b/src/util/vulkan_device.cpp
+@@ -434,7 +434,11 @@
+   if (enable_surface && !SupportsExtension(VK_KHR_SWAPCHAIN_EXTENSION_NAME, true))
+     return false;
+ 
+-  m_optional_extensions.vk_ext_memory_budget = SupportsExtension(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME, false);
++  // Chimera: never asked for. With it the memory allocator keeps the
++  // driver's account of the memory in use and free on the computer, which
++  // differs from one run to the next, in memory a savestate holds; without
++  // it the allocator counts only the blocks it made itself.
++  m_optional_extensions.vk_ext_memory_budget = false;
+   m_optional_extensions.vk_ext_rasterization_order_attachment_access =
+     SupportsExtension(VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME, false) ||
+     SupportsExtension(VK_ARM_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME, false);

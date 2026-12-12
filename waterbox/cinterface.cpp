@@ -166,7 +166,15 @@ bool g_renderEnabled = true;
 // check itself, so the state taken right after Init carries 0 while a device
 // already exists. Loading it must rebuild too, which is why the engine's own
 // word for "the machine's memory was replaced" (StateLoaded) is kept beside it.
-uint64_t g_glContext = 0;
+//
+// The number is in no state (ECL_INVISIBLE). Chimera gives a new context, with
+// a new number, after every load, so a state holding it was different after
+// each load of the same state, and Chimera's turbo states check, which compares
+// states stored after two loads, could not pass on the card. Out of the state,
+// after a load it still holds the number from before the load, which is never
+// the new one; in a fresh process it holds 0; and StateLoaded's flag says to
+// rebuild: the renderer is made again either way.
+ECL_INVISIBLE uint64_t g_glContext = 0;
 bool g_glStateLoaded = false;
 
 // Which of the two bridges the hardware renderer draws through. The Renderer

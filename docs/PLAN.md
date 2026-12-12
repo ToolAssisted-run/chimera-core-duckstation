@@ -1403,3 +1403,49 @@ on purpose: the published package with `drawEveryFrame` set to false
 (`g_renderEnabled`) and the 1,150,976 bytes of the woven picture. A state
 at frame 599 with every frame drawn is 6,667,514 bytes; nothing in the core
 changed, so it is the same size as before.
+
+## 2026-12-12: two loads of one state leave the same state on the card
+
+Chimera's turbo states check compares states stored after two loads of
+the same state. Through Chimera's GPU bridge (`--gpu`) it failed on the
+published package (nightly-2026-12-11, ab9e900) for two reasons, neither of
+them Turbo (this core draws every frame either way):
+
+- `g_glContext`, the number of the GL context (or Vulkan device) the
+  renderer's objects came from, was in the state. Chimera gives a new one
+  after every load. It is now `ECL_INVISIBLE`. After a load it still holds
+  the number from before, which is never the new one, and in a new process
+  it holds 0; with `StateLoaded`'s flag the renderer is made again either
+  way, as before.
+- Under vulkan-hw, the memory allocator (VMA) was asked to keep the
+  driver's account of memory in use and free on the computer
+  (`VK_EXT_memory_budget`), in memory a state holds. That account changes
+  from one run to the next: two runs that both drew every frame, each after
+  a load of the same state, differed in 3 bytes of it. The extension is no
+  longer asked for (patches/0014, and patches-arcade/0015 for the arcade
+  boards' copy); the allocator then counts only the blocks it made itself.
+
+Measured with `chimera-run --gpu --check-turbo-states 300,600,900` on 900
+idle frames of NHL Blades of Steel 2000 (USA) with the PSX_4.1(A) BIOS
+(neither is in this repository), on jaffanator01 (chimera-dev, Chimera
+99aae0d5, llvmpipe and lavapipe from Mesa 25.2.8: software GL and Vulkan,
+no real card):
+
+| Renderer | Published package | This change |
+|---|---|---|
+| opengl-hw | differs at all three frames: `g_glContext`, 8 bytes | the same (states of 15.7 to 15.9 MB) |
+| vulkan-hw | differs: 807 bytes in 737 places, `g_glContext` among them | the same (16.7 to 17.0 MB) |
+| vulkan-hw, `g_glContext` only | differs: 3 bytes in 1 place (the allocator's account) | |
+| software | the same | the same |
+
+The check's four runs of 900 frames took 7 to 26 s on a machine shared
+with other jobs; Turbo and drawing time do not change, since nothing about
+drawing changed.
+
+No test was added to the test scripts: they run nothing through the GPU
+bridge on CI, which builds no bridge runner and installs no Vulkan driver.
+Locally `run-gate.sh` (with the BIOS, the disc and `build/meson-gl`) passes
+its `gpu:` and `vk:` legs, which load states on the card. A load of frame
+600's state in a new process leaves Main RAM 2,791 bytes apart from the
+straight run at frame 900 under every renderer, software included, and on
+the published package too; that is not from this change.
