@@ -1445,7 +1445,40 @@ drawing changed.
 No test was added to the test scripts: they run nothing through the GPU
 bridge on CI, which builds no bridge runner and installs no Vulkan driver.
 Locally `run-gate.sh` (with the BIOS, the disc and `build/meson-gl`) passes
-its `gpu:` and `vk:` legs, which load states on the card. A load of frame
-600's state in a new process leaves Main RAM 2,791 bytes apart from the
-straight run at frame 900 under every renderer, software included, and on
-the published package too; that is not from this change.
+its `gpu:` and `vk:` legs, which load states on the card. A state of frame
+600 loaded in a new process and run to frame 900 leaves the same Main RAM
+as the straight run under every renderer (corrected 2026-12-13: this said
+2,791 bytes differed, which came from a run one frame too long; see the next
+section).
+
+## 2026-12-13: a state loaded in a new process: the 2,791 bytes were one frame too many
+
+The section above said that a state of frame 600, loaded in a new process
+and run to frame 900, left Main RAM 2,791 bytes apart from a straight run of
+900 frames. That run played one frame too many. `chimera-run` counts frames
+from 0, so `--save-state 600=<file>` stores the machine after 601 frames,
+and 300 frames more end at frame 901, not 900. With the state stored after
+600 frames (`--save-state 599=<file>`), Main RAM after the load and 300
+frames is the same as the straight run's. Nothing in the core changed.
+
+**Measured, 2026-12-13** on the published package (nightly-2026-12-12, built
+from fcfd6a4) with Chimera 414da0c9's `chimera-run`, on jaffanator01 in
+chimera-dev: NHL Blades of Steel 2000 (USA) with the PSX_4.1(A) BIOS
+(neither is in this repository), a project of 1000 idle frames made as
+`run-gate.sh`'s `engine:project` makes one (`waterbox/tests/make-project.py`).
+`--state` starts the movie again from its first line; every line of this
+one is idle, so both runs get the same input.
+Each comparison is of the Main RAM dump (`--dump`) with the one of a
+straight run of 900 frames:
+
+| Run | software | opengl-hw, `--gpu` | vulkan-hw, `--gpu` |
+|---|---|---|---|
+| Straight, 901 frames | 2,791 bytes differ | 2,791 | 2,791 |
+| `--save-state 600`, loaded in a new process, `--frames 300` (901 frames in all) | 2,791 bytes differ: it is the straight run of 901 frames, byte for byte | 2,791, the straight run of 901 frames | 2,791, the straight run of 901 frames |
+| `--save-state 599`, loaded in a new process, `--frames 300` (900 frames in all) | the same | the same | the same |
+| Straight, 900 frames, storing those two states on the way | the same | the same | the same |
+
+`--gpu` ran on Mesa 25.2.8's llvmpipe and lavapipe: software GL and Vulkan,
+no real card. The last picture after the load of the state stored after 600
+frames was the straight run's too, under all three renderers
+(`--final-screenshot`). Each run of 900 frames took 5 to 7 s.
