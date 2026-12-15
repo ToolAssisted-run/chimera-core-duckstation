@@ -178,9 +178,25 @@ and, in the Chimera checkout, the contract tests (`docs/BUILDING.md`).
   100755; meson and CI run them directly.
 - **Documentation prose is plain ASCII.**
 - **Commit messages** follow the log: `type(scope): a sentence that says what
-  is now true`. The body is prose: the cause, the fix, what was measured,
-  and the gate count. Issues live in the chimera repository and are cited as
-  `chimera#N`. Assisted commits end with a `Co-Authored-By:` trailer.
+  is now true`. The body opens with two lines for the people who use
+  Chimera, as Chimera's own `AGENTS.md` asks (chimera#822):
+
+  ```
+  For TASers: <one or two plain sentences: what changes for someone making
+  a TAS, and why it matters>
+  Impact: <Update now | Worth updating | Minor | Internal>
+  ```
+
+  `Update now` is for a change without which a movie may desync or fail to
+  replay, work may be lost, or the core crashes; `Worth updating` for a fix
+  or a feature people will notice; `Minor` for a rare case or a small
+  polish; `Internal` when nothing changes for users. Begin the sentence
+  with a capital letter: this core's nightly release notes list it as
+  written, and a commit without both lines is listed under "Not
+  described". The rest of the body is prose: the cause, the fix, what was
+  measured, and the gate count. Issues live in the chimera repository and
+  are cited as `chimera#N`. A commit ends with its body: no
+  `Co-Authored-By`, assistant or session lines.
 - **Do not edit `.github/workflows`** unless the task is the workflow.
 
 ## Where to read more
