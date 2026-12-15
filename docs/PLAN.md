@@ -1482,3 +1482,53 @@ straight run of 900 frames:
 no real card. The last picture after the load of the state stored after 600
 frames was the straight run's too, under all three renderers
 (`--final-screenshot`). Each run of 900 frames took 5 to 7 s.
+
+## 2026-12-15: a game on DuckStation's game database keeps the database's value, and the settings say so
+
+Chimera's rule since 2026-12-15 (the owner accepted it with other
+recommended answers that day, Chimera's `docs/design-principles.md`): a
+declared default must not override an emulator's own settings for a game.
+This core already keeps it. Its game database (`gamedb.yaml`, 10,764
+entries at the pin, built into the core) is applied after the core's
+settings every time a game starts (`System::LoadSettings`, with
+`ApplyCompatibilitySettings` on in `cinterface.cpp`), so a game it names
+gets the database's value whatever the project says.
+
+That is the other side of the same question: for those games a value the
+person chose is not used, the project records a value the machine does not
+run with, and nothing said so except in the widescreen setting's
+description. The descriptions of the other settings the database sets now
+say it too, in the 26 languages:
+
+| Setting | What the database does | Entries |
+|---|---|---|
+| `renderer` | the software renderer (ForceSoftwareRenderer) | 8 |
+| `internalResolution` | 1x (DisableUpscaling) | 12 |
+| `trueColor` | off (DisableTrueColor) | 21 |
+| `textureFiltering` | nearest (DisableTextureFiltering) | 3 |
+| `spriteTextureFiltering` | nearest (DisableTextureFiltering, DisableSpriteTextureFiltering) | 58 |
+| `pgxp` | off (DisablePGXP) | 30 |
+| `pgxpColorCorrection` | off | 3 |
+| `pgxpCulling` | off | 5 |
+| `pgxpCpu` | on whenever PGXP is on (ForcePGXPCPUMode) | 176 |
+| `crop` | none (displayCropMode) | 4 |
+| `interlacing` | weave (ForceInterlacing) | 20 |
+| `widescreen` | off (DisableWidescreen; already said) | 316 |
+
+Not changed: the database is still applied. Turning it off would change the
+machine of every project of those games, which is the owner's to decide.
+Two things the database decides are not settings of this core: whether the
+DualShock starts in analog mode (DisableAutoAnalogMode, 43 entries) and the
+deinterlacing of four games (displayDeinterlacingMode). ArcadeDuck's
+`arcadedb.yaml` sets no emulator setting, so the arcade boards are not
+concerned.
+
+Measured (2026-12-15, the published package of 81bd5f8 through Chimera's
+`chimera-run`, 2400 frames from power-on, with the setting `verbose` on so
+DuckStation's messages reach standard error): a game the database names
+with DisableWidescreen, with Widescreen at 16:9, prints "Compatibility
+settings for this game have been applied. Widescreen rendering disabled.",
+and with it off prints nothing of the kind; a game the database does not
+name prints nothing either way. Main RAM at frame 2400 is the same with off and
+with 16:9 for both games, so the console's memory does not tell the two
+apart in that time; the message is what shows the database's value won.
