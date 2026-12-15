@@ -1,0 +1,115 @@
+diff --git a/src/util/opengl_device.h b/src/util/opengl_device.h
+--- a/src/util/opengl_device.h
++++ b/src/util/opengl_device.h
+@@ -119,6 +119,9 @@ public:
+   GLuint CompileProgram(const GPUPipeline::GraphicsConfig& plconfig, Error* error);
+   void PostLinkProgram(const GPUPipeline::GraphicsConfig& plconfig, GLuint program_id);
+   void UnrefProgram(const OpenGLPipeline::ProgramCacheKey& key);
++#ifdef CHIMERA_GUEST_GL
++  void ChimeraDeleteProgramShaders();
++#endif
+ 
+   OpenGLPipeline::VertexArrayCache::const_iterator LookupVAOCache(const OpenGLPipeline::VertexArrayCacheKey& key, Error* error);
+   GLuint CreateVAO(std::span<const GPUPipeline::VertexAttribute> attributes, u32 stride, Error* error);
+diff --git a/src/util/opengl_pipeline.cpp b/src/util/opengl_pipeline.cpp
+--- a/src/util/opengl_pipeline.cpp
++++ b/src/util/opengl_pipeline.cpp
+@@ -19,7 +19,9 @@
+ 
+ #include "fmt/format.h"
+ 
++#include <algorithm>
+ #include <cerrno>
++#include <vector>
+ 
+ Log_SetChannel(OpenGLDevice);
+ 
+@@ -310,6 +312,12 @@ GLuint OpenGLDevice::LookupProgramCache(const OpenGLPipeline::ProgramCacheKey& k
+   OpenGLPipeline::ProgramCacheItem item;
+   item.program_id = program_id;
+   item.reference_count = 1;
++#ifdef CHIMERA_GUEST_GL
++  item.chimera_shader_ids[0] = static_cast<OpenGLShader*>(plconfig.vertex_shader)->GetGLId();
++  item.chimera_shader_ids[1] = static_cast<OpenGLShader*>(plconfig.fragment_shader)->GetGLId();
++  if (plconfig.geometry_shader)
++    item.chimera_shader_ids[2] = static_cast<OpenGLShader*>(plconfig.geometry_shader)->GetGLId();
++#endif
+   item.file_format = 0;
+   item.file_offset = 0;
+   item.file_uncompressed_size = 0;
+@@ -476,6 +484,42 @@ void OpenGLDevice::UnrefProgram(const OpenGLPipeline::ProgramCacheKey& key)
+     m_program_cache.erase(it);
+ }
+ 
++#ifdef CHIMERA_GUEST_GL
++// chimera: after a savestate load Chimera's GPU bridge gives the core a new
++// context in which every name the restored memory could hold is taken again
++// by an empty stand-in, and the renderer is made again
++// (chimera-core-duckstation, waterbox/cinterface.cpp). Tearing it down deletes
++// every program, which frees those numbers, but not the names of the shaders
++// the programs were linked from: a shader object is deleted when it is no
++// longer needed, and its name stays taken while a program holds it, so
++// nothing remembers it. Those stand-ins stayed taken for good, and every load
++// took new numbers for the shaders. Called on the new context, before
++// anything is torn down or made: each name is deleted once, and nothing new
++// can have taken one of them yet.
++void OpenGLDevice::ChimeraDeleteProgramShaders()
++{
++  std::vector<GLuint> deleted;
++  for (auto& it : m_program_cache)
++  {
++    for (GLuint& id : it.second.chimera_shader_ids)
++    {
++      if (id != 0 && it.second.program_id != 0 && std::find(deleted.begin(), deleted.end(), id) == deleted.end())
++      {
++        glDeleteShader(id);
++        deleted.push_back(id);
++      }
++      id = 0;
++    }
++  }
++}
++
++extern "C" void ChimeraGLDeleteProgramShaders()
++{
++  if (g_gpu_device && g_gpu_device->GetRenderAPI() == RenderAPI::OpenGL)
++    OpenGLDevice::GetInstance().ChimeraDeleteProgramShaders();
++}
++#endif
++
+ OpenGLPipeline::VertexArrayCache::const_iterator
+ OpenGLDevice::LookupVAOCache(const OpenGLPipeline::VertexArrayCacheKey& key, Error* error)
+ {
+diff --git a/src/util/opengl_pipeline.h b/src/util/opengl_pipeline.h
+--- a/src/util/opengl_pipeline.h
++++ b/src/util/opengl_pipeline.h
+@@ -90,6 +90,12 @@ public:
+     u32 file_offset;
+     u32 file_compressed_size;
+     u32 file_uncompressed_size;
++#ifdef CHIMERA_GUEST_GL
++    // chimera: the shaders the program was linked from. A shader attached to
++    // a program keeps its name until the program is deleted, so the program
++    // holds those names too (OpenGLDevice::ChimeraDeleteProgramShaders).
++    GLuint chimera_shader_ids[3] = {};
++#endif
+   };
+   using ProgramCache = std::unordered_map<ProgramCacheKey, ProgramCacheItem, ProgramCacheKeyHash>;
+ 
+diff --git a/src/util/opengl_texture.cpp b/src/util/opengl_texture.cpp
+--- a/src/util/opengl_texture.cpp
++++ b/src/util/opengl_texture.cpp
+@@ -379,6 +379,13 @@ OpenGLSampler::OpenGLSampler(GLuint id) : GPUSampler(), m_id(id)
+ OpenGLSampler::~OpenGLSampler()
+ {
+   OpenGLDevice::GetInstance().UnbindSampler(m_id);
++#ifdef CHIMERA_GUEST_GL
++  // chimera: the sampler itself, too. It was never deleted, so a sampler
++  // made again took a new name and the old one stayed taken: the device's
++  // two samplers took two more each time the device was made again (after
++  // every savestate load, under Chimera's GPU bridge).
++  glDeleteSamplers(1, &m_id);
++#endif
+ }
+ 
+ void OpenGLSampler::SetDebugName(std::string_view name)

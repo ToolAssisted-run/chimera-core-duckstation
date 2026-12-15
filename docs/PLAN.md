@@ -1532,3 +1532,53 @@ and with it off prints nothing of the kind; a game the database does not
 name prints nothing either way. Main RAM at frame 2400 is the same with off and
 with 16:9 for both games, so the console's memory does not tell the two
 apart in that time; the message is what shows the database's value won.
+
+## 2026-12-15: OpenGL shader and sampler names stay bounded after savestate loads
+
+When Chimera's OpenGL GPU bridge gives DuckStation a fresh context after a
+savestate load, every OpenGL name held in restored guest memory is kept as
+an empty stand-in until the renderer tears down and deletes what it holds.
+Previously, two object types stayed alive across loads (`patches/0015-chimera-the-renderer-deletes-every-name-it-holds.patch`
+and `patches-arcade/0016-chimera-the-renderer-deletes-every-name-it-holds.patch`):
+
+1. Attached shaders held by cached programs: DuckStation deleted shader
+   objects after linking while programs stayed alive in `m_program_cache`,
+   so their OpenGL shader names remained attached to those programs in the
+   fresh context without anything remembering them on teardown.
+   `ProgramCacheItem` now records its attached shader ids (`vertex`,
+   `fragment`, and `geometry`), and `OpenGLDevice::ChimeraDeleteProgramShaders()`
+   (called from `RebuildForNewContext()` in `waterbox/cinterface.cpp`
+   under `#ifdef CHIMERA_GUEST_GL` before recreating the GPU device)
+   deletes each unique attached shader name once before program teardown.
+2. `OpenGLSampler::~OpenGLSampler()`: previously only unbound `m_id` without
+   deleting the OpenGL sampler name, leaking +2 sampler names per load. It
+   now calls `glDeleteSamplers(1, &m_id)` under `#ifdef CHIMERA_GUEST_GL`,
+   and `waterbox/gl-entry-points.txt` now exposes `glDeleteSamplers` to the
+   guest side of the bridge (without listing it there, `glad_glDeleteSamplers`
+   was null on guest teardown).
+
+Measured on Linux x86-64 with an NVIDIA GeForce GTX 1060 6GB (driver
+580.196.07), running 100 chained savestate loads of 30 frames each on a
+measuring build whose OpenGL bridge frees deleted shader names (retail
+PS1 BIOS, `opengl-hw`):
+
+- Game 1 (from frame 1200): published build grew `sampler` names from 2 to
+  200 and `program` names from 163 to 8578 (`reserveNames` mean 2.741 ms,
+  max 5.486 ms); with the fix, `sampler=2/2` and `program=163/163` held
+  completely flat across all 100 loads (`load 100`: `texture=6/6`,
+  `buffer=4/4`, `framebuffer=6/6`, `vertexarray=4/4`, `sampler=2/2`,
+  `program=163/163`; `reserveNames` mean 0.126 ms, max 0.137 ms).
+- Game 2 (from frame 1200): published build grew `sampler` from 2 to 10
+  and `program` from 163 to 503 over 5 loads (`reserveNames` mean 0.243 ms,
+  max 0.352 ms); with the fix, all 100 loads held completely flat at
+  `sampler=2/2` and `program=163/163` (`load 100`: `texture=6/6`,
+  `buffer=4/4`, `framebuffer=6/6`, `vertexarray=4/4`, `sampler=2/2`,
+  `program=163/163`; `reserveNames` mean 0.124 ms, max 0.141 ms).
+- Pictures on Game 1 at `F+1`, `F+2`, `F+5`, `F+30`, `F+59`, straight,
+  after load, and after 20 rewinds all matched bit-for-bit against the
+  published build and straight execution.
+- `test-packages`: 28/28 passed (`0 failed`).
+- `waterbox/run-gate.sh` with retail BIOS 3.0(A): 36 ok, 0 failed, 33
+  skipped (including `gl:rerecord`, `gl:rewind`, `gpu:bridge`,
+  `gpu:picture-after-load`, `gpu:picture-after-load-progressive`,
+  `gpu:rerecord`, and `vk:rerecord`).

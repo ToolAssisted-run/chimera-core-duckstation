@@ -70,6 +70,8 @@ extern "C" bool chimera_gl_bridged();
 extern "C" {
 bool chimera_gl_objects_stale = false;
 }
+// patches: "the renderer deletes every name it holds"
+extern "C" void ChimeraGLDeleteProgramShaders();
 #endif
 #ifdef CHIMERA_GUEST_VK
 // miniBox source/vk/vk-bridge.h: the guest half of the Vulkan bridge. Said
@@ -316,6 +318,13 @@ void RebuildForNewContext(uint64_t was, uint64_t now)
 
   g_download.reset();
   chimera_gl_objects_stale = true;
+#ifdef CHIMERA_GUEST_GL
+  // The names the old objects held are empty stand-ins in the new context,
+  // and the teardown below deletes them, which frees the numbers for the
+  // objects made again. A shader a program was linked from is not torn down
+  // with it, so its name goes first (OpenGL only; Vulkan has no names).
+  ChimeraGLDeleteProgramShaders();
+#endif
 #ifdef CHIMERA_GUEST_VK
   // until the old device has been let go of (ChimeraOldDeviceGone, which
   // upstream's recreate calls when it has), nothing of Vulkan crosses

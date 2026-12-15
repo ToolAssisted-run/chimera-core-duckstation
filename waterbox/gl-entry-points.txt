@@ -40,6 +40,7 @@ glDeleteFramebuffers
 glDeleteProgram
 glDeleteQueries
 glDeleteQueriesEXT
+glDeleteSamplers
 glDeleteShader
 glDeleteSync
 glDeleteTextures
