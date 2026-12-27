@@ -28,7 +28,7 @@
       "id": "savedata",
       "title": "slot.savedata",
       "min": 0,
-      "max": 2,
+      "max": 8,
       "formats": [
         "mcd"
       ],

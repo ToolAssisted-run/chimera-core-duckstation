@@ -166,6 +166,19 @@ def main():
     # always, the lid with a disc, the selector with several; nothing for an
     # empty socket, and for each controller the controls that controller has.
     discs = sum(1 for f in files if f["slot"] == "disc")
+    savedata_mcds = [f["name"] for f in files if f["slot"] == "savedata" and f["name"].lower().endswith(".mcd")]
+    mc1_on = bool(settings.get("memcard1", True))
+    mc2_on = bool(settings.get("memcard2", False))
+    slot_named = {0: any(n == "memcard1.mcd" for n in savedata_mcds),
+                  1: any(n == "memcard2.mcd" for n in savedata_mcds)}
+    unnamed = sum(1 for n in savedata_mcds if n not in ("memcard1.mcd", "memcard2.mcd"))
+    mc_pool = len(savedata_mcds)
+    for slot_idx, enabled in ((0, mc1_on), (1, mc2_on)):
+        if enabled and not slot_named[slot_idx]:
+            if unnamed > 0:
+                unnamed -= 1
+            else:
+                mc_pool += 1
 
     def player_of(name):
         if len(name) > 2 and name[0] in "Pp" and name[1].isdigit():
@@ -181,7 +194,17 @@ def main():
                 return True
             if name == "Disc Swap":
                 return discs > 0
-            return discs > 1
+            if name in ("Previous Disc", "Next Disc"):
+                return discs > 1
+            if name == "Memory Card 1 Swap":
+                return mc1_on
+            if name in ("Previous Memory Card 1", "Next Memory Card 1"):
+                return mc1_on and mc_pool > 1
+            if name == "Memory Card 2 Swap":
+                return mc2_on
+            if name in ("Previous Memory Card 2", "Next Memory Card 2"):
+                return mc2_on and mc_pool > 1
+            return False
         # the socket: P1 and P2 are the ports, P3..P5 a multitap's 1B 1C 1D,
         # P6..P8 the other's 2B 2C 2D - and those are there only with the tap
         key = ("port1", "port2", "port1b", "port1c", "port1d", "port2b", "port2c", "port2d")[port - 1]

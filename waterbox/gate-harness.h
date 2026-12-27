@@ -43,7 +43,7 @@
 #define GATE_PORT_AXES 12
 #define GATE_PORTS 8
 #define GATE_SLOTS 8
-#define GATE_CONSOLE_BTNS 4
+#define GATE_CONSOLE_BTNS 10
 #define GATE_CONSOLE_WIRE (GATE_PORT_BTNS * GATE_PORTS + GATE_DS2_BTNS * (GATE_SLOTS - GATE_PORTS) + GATE_CONSOLE_BTNS)
 /* The arcade boards' panel is its own wire: four players of thirty controls,
  * then Service and Test (waterbox/machine-arcade.inc) -

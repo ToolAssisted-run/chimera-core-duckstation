@@ -221,7 +221,13 @@
       "Reset": "",
       "Previous Disc": "",
       "Next Disc": "",
-      "Disc Swap": ""
+      "Disc Swap": "",
+      "Previous Memory Card 1": "",
+      "Next Memory Card 1": "",
+      "Memory Card 1 Swap": "",
+      "Previous Memory Card 2": "",
+      "Next Memory Card 2": "",
+      "Memory Card 2 Swap": ""
     },
     "PlayStation Arcade Panel": {
       "P1 Up": "Up, J1 POV0U, X1 DpadUp, X1 LStickUp",

@@ -641,6 +641,108 @@ PY
 }
 openbios_tier
 
+# ---- live memory card eject, reinsert and multi-card swap ------------------
+#
+# Uses a small synthetic PlayStation BIOS (waterbox/tests/gen-memcard-bios.py,
+# written from scratch with no Sony code) that probes both SIO0 memory card
+# slots every frame and writes each card's response header and sector 0 bytes
+# 0..7 into Main RAM (0x80020020 and 0x80020030). This proves live hot-plug,
+# frame-0 unplug, reinsertion, multi-card selection, save-data export,
+# native == sandbox equivalence, and savestate rerecord determinism even on
+# runners without a Sony BIOS.
+memcard_swap_tier() {
+	local mc="$work/mcswap"
+	mkdir -p "$mc/base" "$mc/exp"
+	python3 "$here/tests/gen-memcard-bios.py" "$mc/bios"
+	printf '{"memcard1":true,"memcard2":true}' > "$mc/settings"
+	native "$mc" --frames 2 --savedata-out "$mc/base" >/dev/null 2>&1
+	if [ ! -f "$mc/base/memcard1.mcd" ]; then
+		report "cards:swap" FAIL "could not export base formatted card with synthetic BIOS"
+		return
+	fi
+	python3 - "$mc/base/memcard1.mcd" "$mc/cardA.mcd" "$mc/cardB.mcd" "$mc/cardC.mcd" <<'PY'
+import sys
+base = bytearray(open(sys.argv[1], "rb").read())
+for path, tag in [(sys.argv[2], b"CARDAA"), (sys.argv[3], b"CARDBB"), (sys.argv[4], b"CARDCC")]:
+    d = bytearray(base)
+    d[2:8] = tag
+    x = 0
+    for i in range(127):
+        x ^= d[i]
+    d[127] = x
+    open(path, "wb").write(d)
+PY
+	printf '{"savedata":["cardA.mcd","cardB.mcd","cardC.mcd"]}' > "$mc/slots"
+
+	local why=""
+	mc_check() {
+		local label="$1" want1="$2" want2="$3"; shift 3
+		native "$mc" "$@" --dump-domain "Main RAM" "$mc/ram.n" >/dev/null 2>&1
+		wbx "$mc" "$@" --dump-domain "Main RAM" "$mc/ram.w" >/dev/null 2>&1
+		if ! cmp -s "$mc/ram.n" "$mc/ram.w"; then
+			why="$why $label: native != sandbox;"
+			return
+		fi
+		local got
+		got="$(python3 - "$mc/ram.n" <<'PY'
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+s1h = struct.unpack_from("<I", d, 0x20020)[0]
+s1b = d[0x20024:0x2002c].decode("latin1")
+s2h = struct.unpack_from("<I", d, 0x20030)[0]
+s2b = d[0x20034:0x2003c].decode("latin1")
+def fmt(h, b):
+    return "ABSENT" if h == 0xFFFFFFFF else f"{h:08x}:{b}"
+print(fmt(s1h, s1b), fmt(s2h, s2b))
+PY
+)"
+		if [ "$got" != "$want1 $want2" ]; then
+			why="$why $label: got [$got], want [$want1 $want2];"
+		fi
+	}
+
+	# Wires: 204 Prev MC1, 205 Next MC1, 206 MC1 Swap, 207 Prev MC2, 208 Next MC2, 209 MC2 Swap
+	mc_check "boot"          "ff085a5d:MCCARDAA" "ff085a5d:MCCARDBB" --frames 5
+	mc_check "frame0-unplug" "ABSENT"            "ff085a5d:MCCARDBB" --frames 5 --press 0:5:206
+	mc_check "reinsert-same" "ff085a5d:MCCARDAA" "ff085a5d:MCCARDBB" --frames 10 --press 0:4:206
+	mc_check "slot1-swap-C"  "ff085a5d:MCCARDCC" "ff085a5d:MCCARDBB" --frames 10 --press 2:3:206 --press 3:1:204
+	mc_check "slot2-unplug"  "ff085a5d:MCCARDAA" "ABSENT"            --frames 5 --press 0:5:209
+	mc_check "slot2-swap-C"  "ff085a5d:MCCARDAA" "ff085a5d:MCCARDCC" --frames 10 --press 2:3:209 --press 3:1:208
+
+	wbx "$mc" --frames 12 --press 2:3:206 --press 3:1:204 2>/dev/null | digests > "$mc/rr.s"
+	wbx "$mc" --frames 12 --press 2:3:206 --press 3:1:204 --rerecord 2>/dev/null | digests > "$mc/rr.r"
+	if [ ! -s "$mc/rr.s" ] || ! cmp -s "$mc/rr.s" "$mc/rr.r"; then
+		why="$why rerecord differed;"
+	fi
+
+	wbx "$mc" --frames 10 --press 2:3:206 --press 3:1:204 --savedata-out "$mc/exp" >/dev/null 2>&1
+	if ! cmp -s "$mc/cardA.mcd" "$mc/exp/cardA.mcd" || ! cmp -s "$mc/cardB.mcd" "$mc/exp/cardB.mcd" || ! cmp -s "$mc/cardC.mcd" "$mc/exp/cardC.mcd"; then
+		why="$why exported pool did not match;"
+	fi
+
+	# Refusal controls: not a card, wrong extension, disabled named slot
+	local r_bad1 r_bad2 r_bad3
+	mkwork "$work/mcb1" "$mc/bios"; head -c 1000 /dev/zero > "$work/mcb1/memcard1.mcd"
+	printf '{"savedata":["memcard1.mcd"]}' > "$work/mcb1/slots"
+	r_bad1="$(wbx "$work/mcb1" --frames 1 2>&1 | plain | grep -c 'error.not_card')"
+	mkwork "$work/mcb2" "$mc/bios"; cp "$mc/cardA.mcd" "$work/mcb2/mysave.mcr"
+	printf '{"savedata":["mysave.mcr"]}' > "$work/mcb2/slots"
+	r_bad2="$(wbx "$work/mcb2" --frames 1 2>&1 | plain | grep -c 'error.save_name')"
+	mkwork "$work/mcb3" "$mc/bios"; cp "$mc/cardA.mcd" "$work/mcb3/memcard2.mcd"
+	printf '{"savedata":["memcard2.mcd"]}' > "$work/mcb3/slots"
+	r_bad3="$(wbx "$work/mcb3" --frames 1 2>&1 | plain | grep -c 'error.card_off[^a-z]memcard2.mcd[^a-z]2')"
+	if [ "$r_bad1" -lt 1 ] || [ "$r_bad2" -lt 1 ] || [ "$r_bad3" -lt 1 ]; then
+		why="$why refusals ($r_bad1,$r_bad2,$r_bad3);"
+	fi
+
+	if [ -z "$why" ]; then
+		report "cards:swap" PASS "frame-0 unplug, reinsert, multi-card swap on both slots, rerecord, 3-card export and 3 refusals: native == sandbox"
+	else
+		report "cards:swap" FAIL "${why# }"
+	fi
+}
+memcard_swap_tier
+
 if [ -z "$bios" ]; then
 	for leg in bios:compare bios:rerecord bios:rewind bios:deterministic clock:virtual input:reaches lag:counted region:rom \
 		mouse:menu guns:wire multitap:pads ports:columns negcon:race widescreen:machine \

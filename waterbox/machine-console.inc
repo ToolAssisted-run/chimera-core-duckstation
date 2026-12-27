@@ -114,15 +114,22 @@ constexpr s32 kAxisRest[PORT_AXES] = {128, 128, 128, 128, 128, 0, 0, 0, 32768, 3
 s32 g_axis[PORTS][PORT_AXES];
 bool g_axisSaid;
 
-// After the pads, the console's own controls: its Reset button, and the lid.
+// After the pads, the console's own controls: its Reset button, the lid, and
+// the two memory card slots (Previous/Next/Swap per slot, chimera#886).
 constexpr int WIRE_CONSOLE = PORTS * PORT_BUTTONS;
 constexpr int WIRE_RESET = WIRE_CONSOLE + 0;
 constexpr int WIRE_PREV_DISC = WIRE_CONSOLE + 1;
 constexpr int WIRE_NEXT_DISC = WIRE_CONSOLE + 2;
 constexpr int WIRE_DISC_SWAP = WIRE_CONSOLE + 3;
-constexpr int WIRE_COUNT = WIRE_CONSOLE + 4;
-u8 g_console[4];     // as held this frame
-u8 g_consoleWas[4];  // as held the frame before
+constexpr int WIRE_PREV_MCD1 = WIRE_CONSOLE + 4;
+constexpr int WIRE_NEXT_MCD1 = WIRE_CONSOLE + 5;
+constexpr int WIRE_MCD1_SWAP = WIRE_CONSOLE + 6;
+constexpr int WIRE_PREV_MCD2 = WIRE_CONSOLE + 7;
+constexpr int WIRE_NEXT_MCD2 = WIRE_CONSOLE + 8;
+constexpr int WIRE_MCD2_SWAP = WIRE_CONSOLE + 9;
+constexpr int WIRE_COUNT = WIRE_CONSOLE + 10;
+u8 g_console[10];     // as held this frame
+u8 g_consoleWas[10];  // as held the frame before
 
 // ---- the discs ---------------------------------------------------------------
 
@@ -195,46 +202,107 @@ void DiscControls()
 
 // ---- memory cards -------------------------------------------------------------
 
-// A card is 128KB of the machine's own memory (upstream's non-persistent
-// kind): it is in every state, it rewinds with the game that wrote it, and
-// nothing reaches a disk. What a project starts with comes in through its
-// Save Data slot under the names below, and what a session ends with leaves
-// through the save-data exports under the same names, so one round-trips
-// into the other.
+// Each card is 128KB of the machine's own memory: it is in every state, it
+// rewinds with the game that wrote it, and nothing reaches a disk. Up to
+// MAX_CARDS images live in the in-memory pool (chimera#886) so either enabled
+// slot can unplug, reinsert, or swap cards mid-run, including from frame 0.
 constexpr int CARDS = 2;
+constexpr int MAX_CARDS = 8;
 constexpr const char* kCardNames[CARDS] = {"memcard1.mcd", "memcard2.mcd"};
 bool g_cardPresent[CARDS];
+char g_cardPoolName[MAX_CARDS][512];
+std::unique_ptr<MemoryCardImage::DataArray> g_cardPoolData[MAX_CARDS];
+int g_cardPoolCount;
+int g_cardSelected[CARDS] = {-1, -1};
+int g_cardInserted[CARDS] = {-1, -1};
+bool g_cardEjected[CARDS];
 
-// The card image a project brought, into the card the console booted with.
-// False, with g_loadError set, for a file that is not a card.
-bool SeedCard(int slot)
+bool EndsWithNoCaseMcd(const char* s)
 {
-  if (!FileSystem::FileExists(kCardNames[slot]))
-    return true;
+  const size_t n = std::strlen(s);
+  auto lo = [](char c) -> char { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; };
+  return n >= 4 && s[n - 4] == '.' && lo(s[n - 3]) == 'm' && lo(s[n - 2]) == 'c' && lo(s[n - 1]) == 'd';
+}
 
-  MemoryCard* const card = Pad::GetMemoryCard(static_cast<u32>(slot));
-  if (!card)
-  {
-    snprintf(g_loadError, sizeof(g_loadError),
-             "error.card_off" TEXT_ARG "%s" TEXT_ARG "%d",
-             kCardNames[slot], slot + 1);
-    return false;
-  }
-
-  std::FILE* const f = std::fopen(kCardNames[slot], "rb");
-  MemoryCardImage::DataArray& data = card->GetData();
+bool LoadCardFile(const char* filename, MemoryCardImage::DataArray& out)
+{
+  std::FILE* const f = std::fopen(filename, "rb");
   u8 extra;
-  const bool ok = f && std::fread(data.data(), 1, data.size(), f) == data.size() && std::fread(&extra, 1, 1, f) == 0;
+  const bool ok = f && std::fread(out.data(), 1, out.size(), f) == out.size() && std::fread(&extra, 1, 1, f) == 0;
   if (f)
     std::fclose(f);
-  if (!ok || !MemoryCardImage::IsValid(data))
+  if (!ok || !MemoryCardImage::IsValid(out))
   {
     snprintf(g_loadError, sizeof(g_loadError),
              "error.not_card" TEXT_ARG "%s",
-             kCardNames[slot]);
+             filename);
     return false;
   }
   return true;
+}
+
+void SyncSlotToPool(int slot)
+{
+  if (slot < 0 || slot >= CARDS)
+    return;
+  const int idx = g_cardInserted[slot];
+  if (idx < 0 || idx >= g_cardPoolCount || !g_cardPoolData[idx])
+    return;
+  if (MemoryCard* const card = Pad::GetMemoryCard(static_cast<u32>(slot)))
+    std::memcpy(g_cardPoolData[idx]->data(), card->GetData().data(), MemoryCardImage::DATA_SIZE);
+}
+
+void ApplySlotCard(int slot, int poolIdx)
+{
+  if (slot < 0 || slot >= CARDS)
+    return;
+  if (poolIdx < 0 || poolIdx >= g_cardPoolCount || !g_cardPoolData[poolIdx])
+  {
+    Pad::RemoveMemoryCard(static_cast<u32>(slot));
+    g_cardInserted[slot] = -1;
+    return;
+  }
+  std::unique_ptr<MemoryCard> card = MemoryCard::Create();
+  std::memcpy(card->GetData().data(), g_cardPoolData[poolIdx]->data(), MemoryCardImage::DATA_SIZE);
+  Pad::SetMemoryCard(static_cast<u32>(slot), std::move(card));
+  g_cardInserted[slot] = poolIdx;
+}
+
+void MemcardControls()
+{
+  for (int s = 0; s < CARDS; s++)
+  {
+    if (!g_cardPresent[s] || g_cardPoolCount <= 0)
+      continue;
+    const int base = 4 + s * 3;
+    const bool prev = g_console[base + 0] && !g_consoleWas[base + 0];
+    const bool next = g_console[base + 1] && !g_consoleWas[base + 1];
+    if (g_cardPoolCount > 1)
+    {
+      if (prev)
+        g_cardSelected[s] = (g_cardSelected[s] + g_cardPoolCount - 1) % g_cardPoolCount;
+      if (next)
+        g_cardSelected[s] = (g_cardSelected[s] + 1) % g_cardPoolCount;
+    }
+
+    const bool out = g_console[base + 2] != 0;
+    if (out == g_cardEjected[s])
+      continue;
+    g_cardEjected[s] = out;
+    if (out)
+    {
+      SyncSlotToPool(s);
+      ApplySlotCard(s, -1);
+    }
+    else
+    {
+      const int target = g_cardSelected[s];
+      if (target >= 0 && target < g_cardPoolCount && g_cardInserted[1 - s] != target)
+        ApplySlotCard(s, target);
+      else
+        ApplySlotCard(s, -1);
+    }
+  }
 }
 
 ControllerType ParsePort(const char* key, ControllerType dflt)
@@ -524,25 +592,99 @@ bool MachineBoot(Error* error)
     }
   }
 
-  // What a project put in its Save Data slot must be something this machine
-  // reads. A saved game under a name nothing opens, booting to a blank card,
-  // is worse than a project that will not boot.
+  // Plan and validate the memory card pool from the project's Save Data slot.
+  // Non-.mcd files are refused with error.save_name; explicitly named
+  // memcard1.mcd/memcard2.mcd for a disabled slot are refused with
+  // error.card_off; invalid images are refused with error.not_card. Extra
+  // valid .mcd files join the pool for live swapping (chimera#886).
+  g_cardPoolCount = 0;
+  int initCardIdx[CARDS] = {-1, -1};
+  g_cardSelected[0] = g_cardSelected[1] = -1;
+  g_cardInserted[0] = g_cardInserted[1] = -1;
+  g_cardEjected[0] = g_cardEjected[1] = false;
   {
     char entry[512];
     const int saves = wbx_slot_count("savedata");
-    for (int i = 0; i < saves; i++)
-    {
-      if (wbx_slot_name("savedata", i, entry, sizeof(entry)) == nullptr)
-        break;
-      bool known = false;
+    int extras[MAX_CARDS];
+    int extraCount = 0;
+
+    auto ingestCard = [&](const char* name) -> bool {
+      if (!EndsWithNoCaseMcd(name))
+      {
+        snprintf(g_loadError, sizeof(g_loadError), "error.save_name" TEXT_ARG "%s", name);
+        return false;
+      }
+      int explicitSlot = -1;
       for (int c = 0; c < CARDS; c++)
-        known = known || (strcmp(entry, kCardNames[c]) == 0);
-      if (!known)
+        if (strcmp(name, kCardNames[c]) == 0)
+          explicitSlot = c;
+      if (explicitSlot >= 0 && !g_cardPresent[explicitSlot])
       {
         snprintf(g_loadError, sizeof(g_loadError),
-                 "error.save_name" TEXT_ARG "%s",
-                 entry);
+                 "error.card_off" TEXT_ARG "%s" TEXT_ARG "%d",
+                 name, explicitSlot + 1);
         return false;
+      }
+      if (!g_cardPresent[0] && !g_cardPresent[1])
+      {
+        snprintf(g_loadError, sizeof(g_loadError),
+                 "error.card_off" TEXT_ARG "%s" TEXT_ARG "%d",
+                 name, 1);
+        return false;
+      }
+      if (g_cardPoolCount >= MAX_CARDS)
+        return true;
+      auto data = std::make_unique<MemoryCardImage::DataArray>();
+      if (!LoadCardFile(name, *data))
+        return false;
+      const int idx = g_cardPoolCount++;
+      snprintf(g_cardPoolName[idx], sizeof(g_cardPoolName[0]), "%s", name);
+      g_cardPoolData[idx] = std::move(data);
+      if (explicitSlot >= 0 && initCardIdx[explicitSlot] < 0)
+        initCardIdx[explicitSlot] = idx;
+      else if (extraCount < MAX_CARDS)
+        extras[extraCount++] = idx;
+      return true;
+    };
+
+    if (saves > 0)
+    {
+      for (int i = 0; i < saves; i++)
+      {
+        if (wbx_slot_name("savedata", i, entry, sizeof(entry)) == nullptr)
+          break;
+        if (!ingestCard(entry))
+          return false;
+      }
+    }
+    else
+    {
+      for (int c = 0; c < CARDS; c++)
+      {
+        if (FileSystem::FileExists(kCardNames[c]))
+        {
+          if (!ingestCard(kCardNames[c]))
+            return false;
+        }
+      }
+    }
+
+    int ei = 0;
+    for (int c = 0; c < CARDS; c++)
+    {
+      if (g_cardPresent[c] && initCardIdx[c] < 0 && ei < extraCount)
+        initCardIdx[c] = extras[ei++];
+    }
+    for (int c = 0; c < CARDS; c++)
+    {
+      if (g_cardPresent[c] && initCardIdx[c] < 0 && g_cardPoolCount < MAX_CARDS)
+      {
+        const int idx = g_cardPoolCount++;
+        snprintf(g_cardPoolName[idx], sizeof(g_cardPoolName[0]), "%s", kCardNames[c]);
+        auto data = std::make_unique<MemoryCardImage::DataArray>();
+        MemoryCardImage::Format(data.get());
+        g_cardPoolData[idx] = std::move(data);
+        initCardIdx[c] = idx;
       }
     }
   }
@@ -573,8 +715,15 @@ bool MachineBoot(Error* error)
 
   for (int c = 0; c < CARDS; c++)
   {
-    if (!SeedCard(c))
-      return false;
+    if (initCardIdx[c] >= 0)
+    {
+      g_cardSelected[c] = initCardIdx[c];
+      if (MemoryCard* const card = Pad::GetMemoryCard(static_cast<u32>(c)))
+      {
+        std::memcpy(card->GetData().data(), g_cardPoolData[initCardIdx[c]]->data(), MemoryCardImage::DATA_SIZE);
+        g_cardInserted[c] = initCardIdx[c];
+      }
+    }
   }
 
   // every axis where it rests: a stick centred, a gun at the middle of the
@@ -610,6 +759,7 @@ void MachineBeforeFrame()
   }
 
   DiscControls();
+  MemcardControls();
   if (g_console[0] && !g_consoleWas[0])
     System::ResetSystem();
   std::memcpy(g_consoleWas, g_console, sizeof(g_console));
@@ -672,6 +822,14 @@ static int IsButtonActive(int32_t index)
     return g_discCount > 0 ? 1 : 0;
   if (index == WIRE_PREV_DISC || index == WIRE_NEXT_DISC)
     return g_discCount > 1 ? 1 : 0;
+  if (index == WIRE_PREV_MCD1 || index == WIRE_NEXT_MCD1)
+    return (g_cardPresent[0] && g_cardPoolCount > 1) ? 1 : 0;
+  if (index == WIRE_MCD1_SWAP)
+    return g_cardPresent[0] ? 1 : 0;
+  if (index == WIRE_PREV_MCD2 || index == WIRE_NEXT_MCD2)
+    return (g_cardPresent[1] && g_cardPoolCount > 1) ? 1 : 0;
+  if (index == WIRE_MCD2_SWAP)
+    return g_cardPresent[1] ? 1 : 0;
   if (index < 0 || index >= PORTS * PORT_BUTTONS)
     return 0;
 
@@ -760,70 +918,126 @@ static void SetAxis(int32_t index, int32_t value)
 
 // ---- save data: the memory cards ----------------------------------------------
 
-static int g_saveList[CARDS];
-static int g_saveCount;
-
 static int32_t GetSaveDataFileCount(void)
 {
-  g_saveCount = 0;
-  for (int c = 0; c < CARDS; c++)
-  {
-    if (g_booted && Pad::GetMemoryCard(static_cast<u32>(c)))
-      g_saveList[g_saveCount++] = c;
-  }
-  return g_saveCount;
+  return g_booted ? g_cardPoolCount : 0;
 }
 
 static const char* GetSaveDataFileName(int32_t i)
 {
-  return (i >= 0 && i < g_saveCount) ? kCardNames[g_saveList[i]] : "";
+  return (g_booted && i >= 0 && i < g_cardPoolCount) ? g_cardPoolName[i] : "";
 }
 
 static int64_t GetSaveDataFileSize(int32_t i)
 {
-  return (i >= 0 && i < g_saveCount) ? static_cast<int64_t>(MemoryCardImage::DATA_SIZE) : 0;
+  return (g_booted && i >= 0 && i < g_cardPoolCount) ? static_cast<int64_t>(MemoryCardImage::DATA_SIZE) : 0;
 }
 
 static const uint8_t* GetSaveDataFileBuffer(int32_t i)
 {
-  if (i < 0 || i >= g_saveCount)
+  if (!g_booted || i < 0 || i >= g_cardPoolCount || !g_cardPoolData[i])
     return nullptr;
-  MemoryCard* const card = Pad::GetMemoryCard(static_cast<u32>(g_saveList[i]));
-  return card ? card->GetData().data() : nullptr;
+  SyncSlotToPool(0);
+  SyncSlotToPool(1);
+  return g_cardPoolData[i]->data();
 }
 
-// ---- the drive ------------------------------------------------------------------
+// ---- the drives (CD + Memory Card slots) ----------------------------------------
 
-/* One drive, when the project put a disc in it. Lit on a frame the console
- * read a sector. Which disc it holds and which the selector is on are told
- * apart, because the console tells them apart: between Next Disc and the lid
- * closing, the drive holds one disc - or none - and the selector is on
- * another. */
+static int DriveKind(int32_t i)
+{
+  if (!g_booted || i < 0)
+    return -1;
+  int idx = 0;
+  if (g_discCount > 0)
+  {
+    if (i == idx++)
+      return 0;
+  }
+  if (g_cardPresent[0])
+  {
+    if (i == idx++)
+      return 1;
+  }
+  if (g_cardPresent[1])
+  {
+    if (i == idx++)
+      return 2;
+  }
+  return -1;
+}
+
 static int32_t GetDriveCount(void)
 {
-  return g_discCount > 0 ? 1 : 0;
+  if (!g_booted)
+    return 0;
+  return (g_discCount > 0 ? 1 : 0) + (g_cardPresent[0] ? 1 : 0) + (g_cardPresent[1] ? 1 : 0);
 }
 static const char* GetDriveName(int32_t i)
 {
-  return "CD";
+  switch (DriveKind(i))
+  {
+    case 0: return "CD";
+    case 1: return "Memory Card 1";
+    case 2: return "Memory Card 2";
+    default: return "";
+  }
 }
 static int32_t GetDriveLight(int32_t i)
 {
-  return g_driveLight;
+  switch (DriveKind(i))
+  {
+    case 0: return g_driveLight;
+    case 1:
+    {
+      const MemoryCard* c = Pad::GetMemoryCard(0);
+      return (c && c->IsOrWasRecentlyWriting()) ? 1 : 0;
+    }
+    case 2:
+    {
+      const MemoryCard* c = Pad::GetMemoryCard(1);
+      return (c && c->IsOrWasRecentlyWriting()) ? 1 : 0;
+    }
+    default: return 0;
+  }
 }
 static int32_t GetDriveMediaCount(int32_t i)
 {
-  return g_discCount;
+  switch (DriveKind(i))
+  {
+    case 0: return g_discCount;
+    case 1:
+    case 2: return g_cardPoolCount;
+    default: return 0;
+  }
 }
 static const char* GetDriveMediaName(int32_t i, int32_t n)
 {
-  return (n >= 0 && n < g_discCount) ? g_discs[n] : "";
+  switch (DriveKind(i))
+  {
+    case 0: return (n >= 0 && n < g_discCount) ? g_discs[n] : "";
+    case 1:
+    case 2: return (n >= 0 && n < g_cardPoolCount) ? g_cardPoolName[n] : "";
+    default: return "";
+  }
 }
 static int32_t GetDriveMediaSelected(int32_t i)
 {
-  return g_discSelected;
+  switch (DriveKind(i))
+  {
+    case 0: return g_discSelected;
+    case 1: return g_cardSelected[0];
+    case 2: return g_cardSelected[1];
+    default: return -1;
+  }
 }
 static int32_t GetDriveMediaInserted(int32_t i)
 {
-  return g_discInserted;
+  switch (DriveKind(i))
+  {
+    case 0: return g_discInserted;
+    case 1: return g_cardInserted[0];
+    case 2: return g_cardInserted[1];
+    default: return -1;
+  }
 }
